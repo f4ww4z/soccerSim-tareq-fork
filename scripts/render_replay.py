@@ -276,7 +276,8 @@ def main(argv=None) -> int:
     canvas_h = H * 2 if stacked else H
     panels = []
     for k, (title, meta) in enumerate(zip(titles, metas)):
-        kw = {"situation": a.situation or meta.get("situation"), "seed": a.seed if a.seed != "" else meta.get("seed")}
+        kw = {"situation": a.situation or meta.get("situation"), "seed": a.seed if a.seed != "" else meta.get("seed"),
+              "fd": FieldDims(**meta["field"]) if meta.get("field") else None}
         if len(traces) == 1:
             panels.append(Panel(0, W, title, **kw))
         elif stacked:

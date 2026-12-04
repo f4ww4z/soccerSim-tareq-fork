@@ -106,8 +106,11 @@ def trace_meta(trace_path: str) -> dict:
     except (OSError, ValueError):
         return {}
     brains = {meta.get("home_brain"), meta.get("away_brain")} - {None}
-    return {"situation": meta.get("profile"), "seed": meta.get("seed"),
-            "brain": "-vs-".join(sorted(brains)) if brains else meta.get("brain")}
+    out = {"situation": meta.get("profile"), "seed": meta.get("seed"),
+           "brain": "-vs-".join(sorted(brains)) if brains else meta.get("brain")}
+    if isinstance(meta.get("field"), dict):  # traces from another pitch (the Z01 AdultSize one) carry its FieldDims
+        out["field"] = meta["field"]
+    return out
 
 
 SITUATION_NAME = {"good": "Clean", "rcap_bad": "Congested", "terrible": "Severe"}

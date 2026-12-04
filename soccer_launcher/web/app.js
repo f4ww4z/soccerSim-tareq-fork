@@ -36,7 +36,7 @@ async function api(path, body) {
 }
 
 /* ------------------------------------------------------------------ state */
-const DEFAULTS = {role: "goal_keeper", player_id: 1, tree: "game.xml", match_mode: "quick", simulator: "mujoco", settings: {}, viewer: true, ball_detector: "yolo",
+const DEFAULTS = {role: "goal_keeper", player_id: 1, tree: "game.xml", match_mode: "quick", simulator: "mujoco", z01_referee: "soccersim", z01_gc_version: "v20", settings: {}, viewer: true, ball_detector: "yolo",
   spawn_x: null, spawn_y: null, spawn_yaw: null, ball_x: null, ball_y: null, referee_schedule: "", rcap_root: "",
   sim_vy_max: null, camera_gl: "auto", mujoco_gl: "", ros_domain_id: null, extra_bridge_args: "", extra_launch_args: "",
   home_brain_root: "", away_brain_root: "",
@@ -66,39 +66,48 @@ const FIELDS = [
     {k: "player_id", label: "Player id", type: "select", opts: [1, 2, 3, 4, 5], num: true},
   ]},
   {group: "Match", items: [
-    {k: "simulator", label: "Simulator", type: "seg", opts: [["2d", "2D (browser)"], ["mujoco", "MuJoCo 3D"]],
-      optOff: (c, v) => v === "2d" && !isMatch(c) ? "The 2D simulator runs matches: switch to Match mode first" : "",
-      help: c => c.simulator === "2d"
+    {k: "simulator", label: "Simulator", type: "seg", opts: [["2d", "2D (browser)"], ["mujoco", "MuJoCo 3D"], ["z01", "Z01 (docker)"]],
+      optOff: (c, v) => v === "2d" && !isMatch(c) ? "The 2D simulator runs matches: switch to Match mode first"
+        : v === "z01" && !isMatch(c) ? "The Z01 backend runs matches: switch to Match mode first" : "",
+      help: c => c.simulator === "z01"
+        ? "Zoomlion's own Z01 stack (their MuJoCo sim, closed control runtime and brain demo) in a ROS 2 Humble docker container (docker/z01/z01.sh). 1v1 to 3v3, headless. Recorded as a soccerSim trace in results/z01 for game_stats.py and render_replay.py."
+        : c.simulator === "2d"
         ? "Real brains on a lightweight kinematic simulator, shown on the Control tab's map: no MuJoCo, no viewer window, ground-truth perception, real time. Drag robots on the map and drive them with the sticks."
         : "MuJoCo physics (the walk policy, falls and kicks as simulated by MuJoCo) with an optional 3D viewer window."},
-    {k: "tree", label: "Behaviour tree", type: "select", opts: ["game.xml", "chase.xml", "demo.xml"]},
+    {k: "z01_referee", label: "Referee", type: "seg", opts: [["soccersim", "soccerSim GC (v20 UDP)"], ["zl", "Their referee UI"]], show: c => c.simulator === "z01", help: c => c.z01_referee === "soccersim"
+      ? "soccerSim's GameController runs the match (v20 UDP) and drives their stack; the result is recorded as a soccerSim trace."
+      : "Their own referee UI runs the match; soccerSim only records it."},
+    {k: "z01_gc_version", label: "Their GC node speaks", type: "seg", opts: [["v20", "v20 via translator"], ["v12", "v12 native"]], show: c => c.simulator === "z01" && c.z01_referee === "soccersim", help: c => c.z01_gc_version === "v20"
+      ? "Their GameController node is fed v20 packets through the v20->v12 translator."
+      : "Their GameController node speaks v12 natively; soccerSim sends v12 packets."},
+    {k: "tree", label: "Behaviour tree", type: "select", opts: ["game.xml", "chase.xml", "demo.xml"], show: c => c.simulator !== "z01"},
     {k: "match_mode", label: "Start", type: "seg", opts: [["quick", "Quick"], ["full", "Full procedure"]], help: c => isMatch(c)
       ? "Quick: robots wait on the sideline and the referee runs INITIAL→READY→SET→PLAYING by itself. Full: robots stand up and calibrate on their own, then you press READY in the Control tab."
       : "Quick: robot already standing, scripted referee INITIAL→READY→SET→PLAYING. Full: you stand it up and run the referee from the Control tab."},
     {k: "_length", label: "Length", type: "length", show: isMatch, help: c => c.continuous
       ? "No halves and no clock limit: play on until you press Finish."
       : `Two halves of ${c.half_minutes} min with a side swap at half-time (real rules: 10).`},
-    {k: "packet_budget", label: "Packet budget per team", type: "num", int: true, ph: "60000", show: isMatch, help: c => c.packet_budget === 0
+    {k: "packet_budget", label: "Packet budget per team", type: "num", int: true, ph: "60000", show: c => isMatch(c) && c.simulator !== "z01", help: c => c.packet_budget === 0
       ? "No limit: each team's UDP packets are still counted and shown."
       : `UDP packets each team may send in the whole match (RCAP: 60000, discovery and state both count). Over it the team's score is zeroed. Blank = 60000, 0 = no limit.`},
-    {k: "network_profile", label: "Network profile", type: "select", opts: ["none", "good", "rcap_bad", "terrible", "blackout:10"], show: isMatch, help: c => c.network_profile === "none"
+    {k: "network_profile", label: "Network profile", type: "select", opts: ["none", "good", "rcap_bad", "terrible", "blackout:10"], show: c => isMatch(c) && (c.simulator !== "z01" || c.network_profile !== "none"), help: c => c.network_profile === "none"
       ? "Default: brains share the host network, team packets are not impaired."
       : "Each brain runs in its own network namespace behind a bridge (needs passwordless sudo, Linux); the team UDP channel gets netem delay/loss. rcap_bad ~150 ms +-120 ms, ~15% bursty loss; terrible 600 ms, 40%; blackout:T cuts a robot for T seconds. Falls back to none if unsupported."},
     {k: "network_overrides", label: "Per-robot profile", type: "text", ph: "home3=terrible,away2=blackout:10", show: c => isMatch(c) && c.network_profile !== "none", help: () => "Overrides for single robots: team + player id = profile."},
     {k: "network_ingress", label: "Per-receiver loss", type: "switch", show: c => isMatch(c) && c.network_profile !== "none", help: () => "Impair each receiver's link (ifb) so a broadcast is lost independently per robot, instead of once at the sender. A robot's profile then describes its receiving link."},
-    {k: "viewer", label: "MuJoCo viewer window", type: "switch", show: c => c.simulator !== "2d", help: () => "Needs a display (WSLg works)."},
-    {k: "graphics", label: "Viewer graphics", type: "seg", opts: [["gpu", "GPU"], ["cpu", "CPU"]], show: c => c.simulator !== "2d" && c.viewer, help: c => c.graphics === "cpu"
+    {k: "viewer", label: "MuJoCo viewer window", type: "switch", show: c => c.simulator !== "2d" && c.simulator !== "z01", help: () => "Needs a display (WSLg works)."},
+    {k: "graphics", label: "Viewer graphics", type: "seg", opts: [["gpu", "GPU"], ["cpu", "CPU"]], show: c => c.simulator !== "2d" && c.simulator !== "z01" && c.viewer, help: c => c.graphics === "cpu"
       ? "Software rendering on the CPU (Mesa llvmpipe). Slow with many robots; only for when the GPU driver misbehaves. macOS ignores this."
       : "The viewer window is drawn by your graphics card (the default). macOS always uses the system's graphics."},
-    {k: "detailed_bodies", label: "Detailed robot bodies", type: "switch", show: c => isMatch(c) && c.simulator !== "2d" && c.viewer, help: c => c.detailed_bodies
+    {k: "detailed_bodies", label: "Detailed robot bodies", type: "switch", show: c => isMatch(c) && c.simulator !== "2d" && c.simulator !== "z01" && c.viewer, help: c => c.detailed_bodies
       ? `Real T2 meshes, about 1 million triangles each${robotCount(c) > 2 ? `: ${robotCount(c)} robots will make the viewer lag` : ""}. Light parts are tinted by team.`
       : "Off: simple bodies, home blue and away orange, no shadows. Keeps the viewer smooth with many robots."},
   ]},
-  {group: "Brains (blank = rcap clone)", show: isMatch, items: [
+  {group: "Brains (blank = rcap clone)", show: c => isMatch(c) && c.simulator !== "z01", items: [
     {k: "home_brain_root", label: "Home brain folder", type: "text", ph: "~/Robotedge-5v5-RCAP2026", help: () => "A Robotedge folder for the home team. Its brain is built into its own workspace (ros_ws_brains/) the first time and whenever the folder changes. Blank: the rcap clone."},
     {k: "away_brain_root", label: "Away brain folder", type: "text", ph: "~/Robotedge-other", help: () => "Same for the away team. Set both to play two brains against each other."},
   ]},
-  {group: "Perception", items: [
+  {group: "Perception", show: c => c.simulator !== "z01", items: [
     {k: "ball_detector", label: "Ball detector", type: "seg", opts: [["yolo", "YOLO"], ["ground_truth", "Ground truth"]],
       optOff: (c, v) => v === "yolo" && c.simulator === "2d" ? "The 2D simulator renders no camera" : "", help: c =>
       c.simulator === "2d" ? "The 2D simulator reports ground-truth detections (with the noise set under Simulation realism)."
@@ -139,7 +148,7 @@ function setPlayers(list) {
 }
 function setMode(match) {
   if (match === isMatch(S.cfg)) return;
-  if (!match && S.cfg.simulator === "2d") {  // the 2D simulator only runs matches
+  if (!match && (S.cfg.simulator === "2d" || S.cfg.simulator === "z01")) {  // these only run matches
     S.cfg.simulator = "mujoco";
     controls.simulator.set("mujoco");
     toast("Single robot runs on MuJoCo: the simulator was switched to MuJoCo 3D", "warn");
